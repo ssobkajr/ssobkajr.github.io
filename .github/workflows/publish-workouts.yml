@@ -1,0 +1,72 @@
+name: Publish workouts
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build published workbook mirror
+        run: python scripts/build.py
+      - name: Verify generated page
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+
+          page = Path("site/workouts/index.html")
+          if not page.is_file():
+              raise SystemExit("Expected site/workouts/index.html to exist")
+
+          class PageCheck(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.tables = 0
+                  self.headings = 0
+              def handle_starttag(self, tag, attrs):
+                  self.tables += tag == "table"
+                  self.headings += tag == "h2"
+
+          checker = PageCheck()
+          checker.feed(page.read_text(encoding="utf-8"))
+          if checker.tables == 0 or checker.headings == 0:
+              raise SystemExit("Generated page must contain worksheet headings and tables")
+          PY
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
