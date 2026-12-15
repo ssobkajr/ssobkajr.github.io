@@ -4,13 +4,18 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import html
-from html.parser import HTMLParser
+import io
+import json
+import os
 from datetime import date, datetime, time, timezone
+from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
 import re
 import sys
+import tempfile
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import Request, urlopen
@@ -46,26 +51,32 @@ def cell_text(value: object) -> str:
     return str(value)
 
 
-def compact_rows(rows: list[list[object]]) -> list[list[str]]:
-    """Drop fully empty rows and columns while preserving the remaining order."""
-    normalized = [[cell_text(value) for value in row] for row in rows]
-    normalized = [row for row in normalized if any(value != "" for value in row)]
-    if not normalized:
+def is_empty_cell(value: object) -> bool:
+    return value is None or value == ""
+
+
+def compact_rows(rows: list[list[object]]) -> list[list[object]]:
+    """Drop fully empty rows and columns while preserving cell types and order."""
+    rows = [row for row in rows if any(not is_empty_cell(value) for value in row)]
+    if not rows:
         return []
 
-    width = max(map(len, normalized))
+    width = max(map(len, rows))
     keep_columns = [
         column
         for column in range(width)
-        if any(column < len(row) and row[column] != "" for row in normalized)
+        if any(
+            column < len(row) and not is_empty_cell(row[column])
+            for row in rows
+        )
     ]
     return [
-        [row[column] if column < len(row) else "" for column in keep_columns]
-        for row in normalized
+        [row[column] if column < len(row) else None for column in keep_columns]
+        for row in rows
     ]
 
 
-def sheets_from_xlsx(data: bytes) -> list[tuple[str, list[list[str]]]]:
+def sheets_from_xlsx(data: bytes) -> list[tuple[str, list[list[object]]]]:
     workbook = load_workbook(BytesIO(data), data_only=True, read_only=True)
     try:
         sheets = [
@@ -79,7 +90,7 @@ def sheets_from_xlsx(data: bytes) -> list[tuple[str, list[list[str]]]]:
     return sheets
 
 
-def validate_sheets(sheets: list[tuple[str, list[list[str]]]]) -> None:
+def validate_sheets(sheets: list[tuple[str, list[list[object]]]]) -> None:
     if not sheets:
         raise ValueError("The published workbook has no visible worksheets.")
     if not any(rows for _, rows in sheets):
@@ -190,10 +201,10 @@ def tables_from_published_html(page: bytes) -> list[list[list[str]]]:
     ]
 
 
-def sheets_from_published_html() -> list[tuple[str, list[list[str]]]]:
+def sheets_from_published_html() -> list[tuple[str, list[list[object]]]]:
     workbook_page = fetch_url(PUBLISHED_HTML_URL)
     sheet_links = discover_sheet_links(PUBLISHED_HTML_URL, workbook_page)
-    sheets: list[tuple[str, list[list[str]]]] = []
+    sheets: list[tuple[str, list[list[object]]]] = []
     for gid, name in sheet_links:
         query = urlencode({"gid": gid, "single": "true"})
         sheet_url = f"{PUBLISHED_HTML_URL}?{query}"
@@ -221,7 +232,7 @@ def worksheet_id(name: str, index: int, used: set[str]) -> str:
     return candidate
 
 
-def render_table(rows: list[list[str]], worksheet_name: str) -> str:
+def render_table(rows: list[list[object]], worksheet_name: str) -> str:
     if not rows:
         return (
             '<table class="data-table"><caption>'
@@ -233,20 +244,22 @@ def render_table(rows: list[list[str]], worksheet_name: str) -> str:
     header = rows[0] + [""] * (width - len(rows[0]))
     parts = ['<table class="data-table"><thead><tr>']
     parts.extend(
-        f'<th scope="col">{html.escape(value)}</th>' for value in header
+        f'<th scope="col">{html.escape(cell_text(value))}</th>' for value in header
     )
     parts.append("</tr></thead><tbody>")
     for row in rows[1:]:
         padded = row + [""] * (width - len(row))
         parts.append("<tr>")
-        parts.extend(f"<td>{html.escape(value)}</td>" for value in padded)
+        parts.extend(
+            f"<td>{html.escape(cell_text(value))}</td>" for value in padded
+        )
         parts.append("</tr>")
     parts.append("</tbody></table>")
     return "".join(parts)
 
 
 def render_page(
-    sheets: list[tuple[str, list[list[str]]]],
+    sheets: list[tuple[str, list[list[object]]]],
     refreshed_at: datetime | None = None,
 ) -> str:
     validate_sheets(sheets)
@@ -258,7 +271,7 @@ def render_page(
     machine_timestamp = refreshed_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     used_ids: set[str] = set()
-    entries: list[tuple[str, str, list[list[str]]]] = []
+    entries: list[tuple[str, str, list[list[object]]]] = []
     for index, (name, rows) in enumerate(sheets, 1):
         entries.append((worksheet_id(name, index, used_ids), name, rows))
 
@@ -313,13 +326,89 @@ def render_page(
     return "\n".join(parts)
 
 
-def write_page(
-    sheets: list[tuple[str, list[list[str]]]],
-    output_path: Path,
+def json_value(value: object) -> object:
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    return value
+
+
+def render_json(sheets: list[tuple[str, list[list[object]]]]) -> str:
+    validate_sheets(sheets)
+    worksheets = []
+    for name, rows in sheets:
+        headers = [cell_text(value) for value in rows[0]] if rows else []
+        data_rows = rows[1:] if rows else []
+        worksheets.append(
+            {
+                "name": name,
+                "headers": headers,
+                "rows": [
+                    [json_value(value) for value in row]
+                    for row in data_rows
+                ],
+            }
+        )
+    return json.dumps(worksheets, ensure_ascii=False, indent=2) + "\n"
+
+
+def csv_headers(headers: list[str]) -> list[str]:
+    used = {"worksheet"}
+    result = []
+    for index, header in enumerate(headers, 1):
+        base = header or f"Column {index}"
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base} ({suffix})"
+            suffix += 1
+        used.add(candidate)
+        result.append(candidate)
+    return result
+
+
+def render_csv(sheets: list[tuple[str, list[list[object]]]]) -> str:
+    validate_sheets(sheets)
+    normalized = []
+    fieldnames = ["worksheet"]
+    for name, rows in sheets:
+        headers = csv_headers([cell_text(value) for value in rows[0]]) if rows else []
+        for header in headers:
+            if header not in fieldnames:
+                fieldnames.append(header)
+        normalized.append((name, headers, rows[1:] if rows else []))
+
+    text_output = io.StringIO(newline="")
+    writer = csv.DictWriter(text_output, fieldnames=fieldnames, lineterminator="\n")
+    writer.writeheader()
+    for name, headers, rows in normalized:
+        for row in rows:
+            record = {"worksheet": name}
+            for index, header in enumerate(headers):
+                value = row[index] if index < len(row) else None
+                record[header] = cell_text(value) if value is not None else ""
+            writer.writerow(record)
+    return text_output.getvalue()
+
+
+def write_outputs(
+    sheets: list[tuple[str, list[list[object]]]],
+    index_path: Path,
     refreshed_at: datetime | None = None,
 ) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(render_page(sheets, refreshed_at), encoding="utf-8")
+    validate_sheets(sheets)
+    content = {
+        index_path.name: render_page(sheets, refreshed_at),
+        "workouts.json": render_json(sheets),
+        "workouts.csv": render_csv(sheets),
+    }
+    output_directory = index_path.parent
+    output_directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".workouts-", dir=output_directory) as staging:
+        staging_path = Path(staging)
+        for filename, text in content.items():
+            (staging_path / filename).write_text(text, encoding="utf-8", newline="")
+        for filename in content:
+            os.replace(staging_path / filename, output_directory / filename)
 
 
 def build(output_path: Path) -> None:
@@ -337,8 +426,8 @@ def build(output_path: Path) -> None:
                 f"({xlsx_error}) or published HTML ({html_error})."
             ) from html_error
         print(f"Built from published HTML with {len(sheets)} visible worksheets.")
-    write_page(sheets, output_path)
-    print(f"Wrote {output_path}")
+    write_outputs(sheets, output_path)
+    print(f"Wrote {output_path}, {output_path.parent / 'workouts.json'}, and {output_path.parent / 'workouts.csv'}")
 
 
 def main() -> int:

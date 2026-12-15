@@ -1,16 +1,20 @@
+import csv
+import json
 import unittest
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from openpyxl import Workbook
 
 from scripts.build import (
     discover_sheet_links,
+    build,
     sheets_from_xlsx,
     tables_from_published_html,
-    write_page,
+    write_outputs,
 )
 
 
@@ -23,7 +27,11 @@ class BuildPageTests(unittest.TestCase):
         training.append([datetime(2025, 4, 12, 6, 30), 82.4, None, "<script>alert('&')</script>"])
         training.append([None, None, None, None])
         training.append([datetime(2025, 4, 13), 81, None, ""])
+        training.append([datetime(2025, 4, 14), 80, None, 'Intervals, "fast"'])
         workbook.create_sheet("Empty Sheet")
+        paddling = workbook.create_sheet("Paddling")
+        paddling.append(["Date", "Distance", "Duration"])
+        paddling.append([datetime(2025, 4, 15), 6.25, 95])
         hidden = workbook.create_sheet("Hidden")
         hidden.sheet_state = "hidden"
 
@@ -32,22 +40,46 @@ class BuildPageTests(unittest.TestCase):
         workbook.close()
         return output.getvalue()
 
+    def test_build_writes_all_outputs_from_the_same_workbook(self) -> None:
+        with TemporaryDirectory() as directory:
+            output_path = Path(directory) / "site" / "workouts" / "index.html"
+            with patch("scripts.build.fetch_url", return_value=self.make_workbook()):
+                build(output_path)
+
+            self.assertTrue(output_path.is_file())
+            self.assertTrue(output_path.with_name("workouts.json").is_file())
+            self.assertTrue(output_path.with_name("workouts.csv").is_file())
+            page = output_path.read_text(encoding="utf-8")
+            worksheets = json.loads(
+                output_path.with_name("workouts.json").read_text(encoding="utf-8")
+            )
+            self.assertIn("Paddling", page)
+            self.assertEqual(len(worksheets), 3)
+
     def test_builds_tables_for_visible_sheets_and_preserves_values(self) -> None:
         sheets = sheets_from_xlsx(self.make_workbook())
         with TemporaryDirectory() as directory:
-            output_path = Path(directory) / "site" / "workouts" / "index.html"
-            write_page(
+            output_directory = Path(directory) / "site" / "workouts"
+            output_path = output_directory / "index.html"
+            write_outputs(
                 sheets,
                 output_path,
                 datetime(2025, 4, 14, 12, 0, tzinfo=timezone.utc),
             )
             self.assertTrue(output_path.is_file())
+            json_path = output_directory / "workouts.json"
+            csv_path = output_directory / "workouts.csv"
+            self.assertTrue(json_path.is_file())
+            self.assertTrue(csv_path.is_file())
             page = output_path.read_text(encoding="utf-8")
+            json_data = json.loads(json_path.read_text(encoding="utf-8"))
+            with csv_path.open(encoding="utf-8", newline="") as csv_file:
+                csv_records = list(csv.DictReader(csv_file))
 
-        self.assertEqual(page.count("<h2 id="), 2)
+        self.assertEqual(page.count("<h2 id="), 3)
         self.assertIn("Strength &amp; &lt;Cardio&gt;", page)
         self.assertIn("<table", page)
-        self.assertEqual(page.count("<table"), 2)
+        self.assertEqual(page.count("<table"), 3)
         self.assertIn("Empty Sheet", page)
         self.assertIn("No non-empty rows in Empty Sheet.", page)
         self.assertIn("2025-04-12T06:30:00", page)
@@ -61,6 +93,53 @@ class BuildPageTests(unittest.TestCase):
         self.assertNotIn("<iframe", page)
         self.assertNotIn("<script", page)
         self.assertNotIn("Hidden", page)
+        self.assertEqual(
+            [worksheet["name"] for worksheet in json_data],
+            ["Strength & <Cardio>", "Empty Sheet", "Paddling"],
+        )
+        self.assertEqual(
+            json_data[0]["headers"], ["Date", "Weight", "Notes"]
+        )
+        self.assertEqual(
+            json_data[0]["rows"][0],
+            [
+                "2025-04-12T06:30:00",
+                82.4,
+                "<script>alert('&')</script>",
+            ],
+        )
+        self.assertIsInstance(json_data[0]["rows"][0][1], float)
+        self.assertEqual(json_data[0]["rows"][1][1], 81)
+        self.assertEqual(json_data[0]["rows"][1][2], None)
+        self.assertEqual(json_data[1], {"name": "Empty Sheet", "headers": [], "rows": []})
+        self.assertEqual(json_data[2]["headers"], ["Date", "Distance", "Duration"])
+        self.assertEqual(
+            json_data[2]["rows"], [["2025-04-15T00:00:00", 6.25, 95]]
+        )
+        self.assertEqual(len(csv_records), 4)
+        self.assertEqual(
+            csv_records[0],
+            {
+                "worksheet": "Strength & <Cardio>",
+                "Date": "2025-04-12T06:30:00",
+                "Weight": "82.4",
+                "Notes": "<script>alert('&')</script>",
+                "Distance": "",
+                "Duration": "",
+            },
+        )
+        self.assertEqual(csv_records[2]["Notes"], 'Intervals, "fast"')
+        self.assertEqual(
+            csv_records[3],
+            {
+                "worksheet": "Paddling",
+                "Date": "2025-04-15T00:00:00",
+                "Weight": "",
+                "Notes": "",
+                "Distance": "6.25",
+                "Duration": "95",
+            },
+        )
 
     def test_published_html_fallback_discovers_sheets_and_reads_tables(self) -> None:
         base_url = (

@@ -1,6 +1,6 @@
 # Workout tracker mirror
 
-This repository builds a static, searchable HTML mirror of the publicly published Google Sheets workbook. The page contains the data from every visible worksheet and does not embed Google Sheets or load workbook content in the browser.
+This repository builds a static, searchable HTML mirror of the publicly published Google Sheets workbook. It also publishes `workouts.json` and `workouts.csv` from the same refresh; the CSV identifies each record's source worksheet. The page and data files contain every visible worksheet's published data and do not embed Google Sheets or load workbook content in the browser.
 
 The public page is [https://ssobkajr.github.io/workouts/](https://ssobkajr.github.io/workouts/). Every worksheet and all of its published data are public.
 
