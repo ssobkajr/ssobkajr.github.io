@@ -263,6 +263,7 @@ def render_page(
     sheets: list[tuple[str, list[list[object]]]],
     refreshed_at: datetime | None = None,
     data_version: str | None = None,
+    release_url: str | None = None,
 ) -> str:
     validate_sheets(sheets)
     refreshed_at = refreshed_at or datetime.now(timezone.utc)
@@ -285,8 +286,8 @@ def render_page(
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         '<meta name="description" content="Read-only workout, paddling, body-weight, and training calendar">',
-        f'<link rel="alternate" type="application/json" href="workouts-{html.escape(data_version, quote=True)}.json">',
-        f'<link rel="alternate" type="text/csv" href="workouts-{html.escape(data_version, quote=True)}.csv">',
+        f'<link rel="alternate" type="application/json" href="/workouts/workouts-{html.escape(data_version, quote=True)}.json">',
+        f'<link rel="alternate" type="text/csv" href="/workouts/workouts-{html.escape(data_version, quote=True)}.csv">',
         "<title>Scott&#39;s Workout Tracker</title>",
         "<style>",
         ":root{color-scheme:light;--ink:#17202a;--muted:#52606d;--line:#cbd5df;--accent:#075985;--surface:#fff;--wash:#f2f6fa}",
@@ -315,6 +316,9 @@ def render_page(
         "<header><h1>Scott&#39;s Workout Tracker</h1>",
         '<p class="description">Read-only workout, paddling, body-weight, and training calendar</p>',
         f'<p class="refreshed"><strong>Last refreshed:</strong> <time datetime="{machine_timestamp}">{timestamp}</time></p></header>',
+        f'<p class="description"><a href="{html.escape(release_url, quote=True)}">Open this versioned static snapshot</a> · <a href="/workouts/latest-release.json">Latest release details</a></p>'
+        if release_url
+        else "",
         "<main>",
         '<nav aria-label="Worksheet contents"><h2>Worksheets</h2><ul>',
     ]
@@ -402,6 +406,7 @@ def write_outputs(
     index_path: Path,
     refreshed_at: datetime | None = None,
     data_version: str | None = None,
+    release_url: str | None = None,
 ) -> None:
     validate_sheets(sheets)
     refreshed_at = refreshed_at or datetime.now(timezone.utc)
@@ -415,7 +420,7 @@ def write_outputs(
     json_content = render_json(sheets)
     csv_content = render_csv(sheets)
     content = {
-        index_path.name: render_page(sheets, refreshed_at, data_version),
+        index_path.name: render_page(sheets, refreshed_at, data_version, release_url),
         "workouts.json": json_content,
         "workouts.csv": csv_content,
         f"workouts-{data_version}.json": json_content,
@@ -431,7 +436,11 @@ def write_outputs(
             os.replace(staging_path / filename, output_directory / filename)
 
 
-def build(output_path: Path, data_version: str | None = None) -> None:
+def build(
+    output_path: Path,
+    data_version: str | None = None,
+    release_url: str | None = None,
+) -> None:
     try:
         workbook_data = fetch_url(WORKBOOK_XLSX_URL)
         sheets = sheets_from_xlsx(workbook_data)
@@ -446,7 +455,12 @@ def build(output_path: Path, data_version: str | None = None) -> None:
                 f"({xlsx_error}) or published HTML ({html_error})."
             ) from html_error
         print(f"Built from published HTML with {len(sheets)} visible worksheets.")
-    write_outputs(sheets, output_path, data_version=data_version)
+    write_outputs(
+        sheets,
+        output_path,
+        data_version=data_version,
+        release_url=release_url,
+    )
     print(f"Wrote {output_path}, {output_path.parent / 'workouts.json'}, and {output_path.parent / 'workouts.csv'}")
 
 
@@ -462,9 +476,13 @@ def main() -> int:
         "--version",
         help="Version identifier for immutable JSON and CSV filenames",
     )
+    parser.add_argument(
+        "--release-url",
+        help="Public URL of this deployment's versioned HTML snapshot",
+    )
     args = parser.parse_args()
     try:
-        build(args.output, args.version)
+        build(args.output, args.version, args.release_url)
     except Exception as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

@@ -16,6 +16,7 @@ from scripts.build import (
     tables_from_published_html,
     write_outputs,
 )
+from scripts.create_metadata import create_release_pointer
 
 
 class BuildPageTests(unittest.TestCase):
@@ -66,6 +67,7 @@ class BuildPageTests(unittest.TestCase):
                 output_path,
                 datetime(2025, 4, 14, 12, 0, tzinfo=timezone.utc),
                 "run-123-attempt-1-abc123",
+                "/workouts/releases/123-1/",
             )
             self.assertTrue(output_path.is_file())
             json_path = output_directory / "workouts.json"
@@ -77,6 +79,10 @@ class BuildPageTests(unittest.TestCase):
             self.assertTrue(versioned_json_path.is_file())
             self.assertTrue(versioned_csv_path.is_file())
             page = output_path.read_text(encoding="utf-8")
+            versioned_page_path = output_directory / "releases" / "123-1" / "index.html"
+            versioned_page_path.parent.mkdir(parents=True)
+            versioned_page_path.write_text(page, encoding="utf-8")
+            versioned_page = versioned_page_path.read_text(encoding="utf-8")
             json_content = json_path.read_text(encoding="utf-8")
             csv_content = csv_path.read_text(encoding="utf-8")
             self.assertEqual(versioned_json_path.read_text(encoding="utf-8"), json_content)
@@ -84,14 +90,30 @@ class BuildPageTests(unittest.TestCase):
             json_data = json.loads(json_content)
             with csv_path.open(encoding="utf-8", newline="") as csv_file:
                 csv_records = list(csv.DictReader(csv_file))
+            pointer = create_release_pointer(
+                json_path,
+                output_path,
+                "https://ssobkajr.github.io/workouts/releases/123-1/",
+                123,
+                1,
+            )
+            pointer_path = output_directory / "latest-release.json"
+            pointer_path.write_text(json.dumps(pointer), encoding="utf-8")
+            pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
 
         self.assertIn(
-            'href="workouts-run-123-attempt-1-abc123.json"', page
+            'href="/workouts/workouts-run-123-attempt-1-abc123.json"', page
         )
         self.assertIn(
-            'href="workouts-run-123-attempt-1-abc123.csv"', page
+            'href="/workouts/workouts-run-123-attempt-1-abc123.csv"', page
         )
+        self.assertIn('href="/workouts/releases/123-1/"', page)
+        self.assertIn('href="/workouts/latest-release.json"', page)
+        self.assertEqual(page, versioned_page)
         self.assertEqual(page.count("<h2 id="), 3)
+        self.assertEqual(versioned_page.count("<h2 id="), len(json_data))
+        self.assertIn('datetime="2025-04-14T12:00:00Z"', versioned_page)
+        self.assertNotIn("<script", versioned_page)
         self.assertIn("Strength &amp; &lt;Cardio&gt;", page)
         self.assertIn("<table", page)
         self.assertEqual(page.count("<table"), 3)
@@ -132,6 +154,11 @@ class BuildPageTests(unittest.TestCase):
             json_data[2]["rows"], [["2025-04-15T00:00:00", 6.25, 95]]
         )
         self.assertEqual(len(csv_records), 4)
+        self.assertEqual(pointer["versioned_html_url"], "https://ssobkajr.github.io/workouts/releases/123-1/")
+        self.assertEqual(pointer["workflow_run_id"], 123)
+        self.assertEqual(pointer["workflow_run_attempt"], 1)
+        self.assertEqual(pointer["generated_at_utc"], "2025-04-14T12:00:00Z")
+        self.assertEqual(pointer["latest_workout_date"], "2025-04-15")
         self.assertEqual(
             csv_records[0],
             {

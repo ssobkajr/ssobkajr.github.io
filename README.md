@@ -12,7 +12,22 @@ The workflow also publishes the stable workout JSON and CSV plus `metadata.json`
 
 The metadata describes the last dataset change. If a scheduled refresh produces identical JSON and CSV, the data branch is left unchanged rather than creating a commit with a newer timestamp.
 
-The scheduled GitHub Actions workflow refreshes the page every 15 minutes. Each run fetches the published workbook, regenerates the HTML and both data formats together, verifies matching stable and versioned files, and deploys that build artifact. The page displays the UTC time the data was generated. To run it immediately, open **Actions → Publish workouts → Run workflow** and select the `main` branch.
+Every successful deployment also publishes a complete static HTML snapshot at `https://ssobkajr.github.io/workouts/releases/{run_id}-{run_attempt}/`. The main page links to its snapshot, and `/workouts/latest-release.json` contains the snapshot URL, Actions run ID and attempt, actual UTC data generation time, and latest workout date. Snapshots are retained in the `releases` branch and copied into later Pages artifacts.
+
+To discover the latest successful run via GitHub's public Actions API, request:
+
+`https://api.github.com/repos/ssobkajr/ssobkajr.github.io/actions/workflows/publish-workouts.yml/runs?branch=main&status=completed&per_page=100`
+
+The endpoint returns runs newest-first. Select the first entry with `"conclusion": "success"`; its `id` and `run_attempt` form the snapshot path `/workouts/releases/{id}-{run_attempt}/`. No authentication is required for this public repository. Alternatively, fetch `https://ssobkajr.github.io/workouts/latest-release.json` for the latest snapshot URL and its data timestamp.
+
+For example, this unauthenticated request prints the newest successful snapshot URL:
+
+```sh
+curl -fsSL 'https://api.github.com/repos/ssobkajr/ssobkajr.github.io/actions/workflows/publish-workouts.yml/runs?branch=main&status=completed&per_page=100' \
+  | jq -r '[.workflow_runs[] | select(.conclusion == "success")][0] | "https://ssobkajr.github.io/workouts/releases/\(.id)-\(.run_attempt)/"'
+```
+
+The scheduled GitHub Actions workflow refreshes the page every 15 minutes. Each run fetches the published workbook, regenerates the HTML and both data formats together, verifies matching stable and versioned files, archives the HTML snapshot, and deploys the complete Pages artifact. The page displays the UTC time the data was generated. To run it immediately, open **Actions → Publish workouts → Run workflow** and select the `main` branch.
 
 GitHub Pages does not provide repository-controlled cache headers for these files, and external retrieval services may retain their own cached copies. Versioned data URLs avoid reusing the same URL on subsequent deployments, but cannot force a third-party service to refresh its copy.
 

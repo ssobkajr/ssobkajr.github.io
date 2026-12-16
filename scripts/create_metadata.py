@@ -77,6 +77,25 @@ def create_metadata(
     }
 
 
+def create_release_pointer(
+    json_path: Path,
+    html_path: Path,
+    versioned_html_url: str,
+    workflow_run_id: int,
+    workflow_run_attempt: int,
+) -> dict[str, object]:
+    worksheets = json.loads(json_path.read_text(encoding="utf-8"))
+    if not isinstance(worksheets, list):
+        raise ValueError("Workout JSON must contain a worksheet list")
+    return {
+        "versioned_html_url": versioned_html_url,
+        "workflow_run_id": workflow_run_id,
+        "workflow_run_attempt": workflow_run_attempt,
+        "generated_at_utc": generated_at_utc(html_path),
+        "latest_workout_date": latest_workout_date(worksheets),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", type=Path, required=True, dest="json_path")
@@ -84,6 +103,9 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--workflow-run-id", type=int, required=True)
+    parser.add_argument("--workflow-run-attempt", type=int)
+    parser.add_argument("--versioned-html-url")
+    parser.add_argument("--release-pointer", type=Path)
     args = parser.parse_args()
     try:
         metadata = create_metadata(
@@ -93,6 +115,28 @@ def main() -> int:
         args.output.write_text(
             json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
         )
+        pointer_args = (
+            args.workflow_run_attempt,
+            args.versioned_html_url,
+            args.release_pointer,
+        )
+        if any(value is not None for value in pointer_args):
+            if not all(value is not None for value in pointer_args):
+                parser.error(
+                    "--workflow-run-attempt, --versioned-html-url, and "
+                    "--release-pointer must be provided together"
+                )
+            pointer = create_release_pointer(
+                args.json_path,
+                args.html_path,
+                args.versioned_html_url,
+                args.workflow_run_id,
+                args.workflow_run_attempt,
+            )
+            args.release_pointer.parent.mkdir(parents=True, exist_ok=True)
+            args.release_pointer.write_text(
+                json.dumps(pointer, indent=2) + "\n", encoding="utf-8"
+            )
     except (OSError, ValueError, json.JSONDecodeError) as error:
         parser.error(str(error))
     return 0

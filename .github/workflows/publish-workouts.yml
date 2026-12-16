@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       WORKOUTS_VERSION: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+      WORKOUTS_RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     permissions:
       contents: read
       pages: read
@@ -36,21 +37,48 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: Build published workbook mirror
-        run: python scripts/build.py --version "$WORKOUTS_VERSION"
+        run: |
+          python scripts/build.py \
+            --version "$WORKOUTS_VERSION" \
+            --release-url "/workouts/releases/$WORKOUTS_RELEASE_ID/"
+      - name: Include historical pages and create this release
+        run: |
+          mkdir -p data-export
+          mkdir -p site/workouts/releases
+          if git ls-remote --exit-code origin refs/heads/releases >/dev/null 2>&1; then
+            git fetch origin refs/heads/releases
+            git archive FETCH_HEAD releases | tar -x -C site/workouts
+          fi
+          release_directory="site/workouts/releases/$WORKOUTS_RELEASE_ID"
+          mkdir -p "$release_directory"
+          cp site/workouts/index.html "$release_directory/index.html"
+          python scripts/create_metadata.py \
+            --json site/workouts/workouts.json \
+            --html site/workouts/index.html \
+            --output data-export/metadata.json \
+            --source-commit "$GITHUB_SHA" \
+            --workflow-run-id "$GITHUB_RUN_ID" \
+            --workflow-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --versioned-html-url "https://ssobkajr.github.io/workouts/releases/$WORKOUTS_RELEASE_ID/" \
+            --release-pointer site/workouts/latest-release.json
       - name: Verify generated page
         run: |
           python - <<'PY'
           import csv
           import json
           import os
-          from datetime import datetime, timezone
+          from datetime import date, datetime, timezone
           from html.parser import HTMLParser
           from pathlib import Path
 
           output = Path("site/workouts")
           page = output / "index.html"
+          versioned_page = output / "releases" / os.environ["WORKOUTS_RELEASE_ID"] / "index.html"
+          pointer_path = output / "latest-release.json"
           if not page.is_file():
               raise SystemExit("Expected site/workouts/index.html to exist")
+          if not versioned_page.is_file() or not pointer_path.is_file():
+              raise SystemExit("Expected versioned HTML and latest-release pointer")
 
           class PageCheck(HTMLParser):
               def __init__(self):
@@ -78,8 +106,18 @@ jobs:
           generated_at = datetime.fromisoformat(checker.timestamp.replace("Z", "+00:00"))
           if generated_at.tzinfo != timezone.utc:
               raise SystemExit("Generated timestamp must be UTC")
+          versioned_html = versioned_page.read_text(encoding="utf-8")
+          versioned_checker = PageCheck()
+          versioned_checker.feed(versioned_html)
+          if versioned_html != page_html:
+              raise SystemExit("Versioned page must contain the same generated HTML as the main page")
+          if versioned_checker.tables != checker.tables or versioned_checker.headings != checker.headings:
+              raise SystemExit("Versioned page must contain all the same worksheets and records")
+          if versioned_checker.timestamp != checker.timestamp or versioned_checker.scripts:
+              raise SystemExit("Versioned page timestamp must match and it must not require JavaScript")
 
           version = os.environ["WORKOUTS_VERSION"]
+          release_id = os.environ["WORKOUTS_RELEASE_ID"]
           json_path = output / "workouts.json"
           csv_path = output / "workouts.csv"
           versioned_json = output / f"workouts-{version}.json"
@@ -98,6 +136,26 @@ jobs:
           with csv_path.open(encoding="utf-8", newline="") as source:
               if not next(csv.DictReader(source), None):
                   raise SystemExit("Generated CSV must contain workout records")
+          pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+          if pointer["versioned_html_url"] != f"https://ssobkajr.github.io/workouts/releases/{release_id}/":
+              raise SystemExit("Latest release pointer has an incorrect HTML URL")
+          if pointer["workflow_run_id"] != int(os.environ["GITHUB_RUN_ID"]):
+              raise SystemExit("Latest release pointer has an incorrect workflow run ID")
+          if pointer["workflow_run_attempt"] != int(os.environ["GITHUB_RUN_ATTEMPT"]):
+              raise SystemExit("Latest release pointer has an incorrect workflow run attempt")
+          if pointer["generated_at_utc"] != checker.timestamp:
+              raise SystemExit("Latest release pointer timestamp does not match the page")
+          workout_data = json.loads(json_path.read_text(encoding="utf-8"))
+          dates = []
+          for worksheet in workout_data:
+              for value in [*worksheet["headers"], *(item for row in worksheet["rows"] for item in row)]:
+                  if isinstance(value, str) and len(value) >= 10:
+                      try:
+                          dates.append(date.fromisoformat(value[:10]))
+                      except ValueError:
+                          pass
+          if not dates or pointer["latest_workout_date"] != max(dates).isoformat():
+              raise SystemExit("Latest release pointer date does not match the workout data")
           PY
       - name: Prepare raw data export
         run: |
@@ -114,6 +172,13 @@ jobs:
         with:
           name: workouts-data-${{ github.run_id }}-${{ github.run_attempt }}
           path: data-export/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload versioned HTML release
+        uses: actions/upload-artifact@v4
+        with:
+          name: workout-html-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: site/workouts/releases/${{ github.run_id }}-${{ github.run_attempt }}/index.html
           retention-days: 1
           if-no-files-found: error
       - name: Configure GitHub Pages
@@ -180,3 +245,50 @@ jobs:
           git add workouts.json workouts.csv metadata.json
           git commit -m "Publish workout data from run $GITHUB_RUN_ID"
           git push origin data
+
+  publish-releases:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          token: ${{ github.token }}
+      - name: Download versioned HTML release
+        uses: actions/download-artifact@v4
+        with:
+          name: workout-html-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workout-html-release
+      - name: Preserve versioned page in releases branch
+        env:
+          RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code origin refs/heads/releases >/dev/null 2>&1; then
+            git fetch origin refs/heads/releases
+            git checkout -B releases FETCH_HEAD
+          else
+            git checkout --orphan releases
+            git rm -rf --ignore-unmatch .
+            git clean -fdx
+          fi
+
+          mkdir -p "releases/$RELEASE_ID"
+          if [[ -f "releases/$RELEASE_ID/index.html" ]] \
+            && cmp -s "releases/$RELEASE_ID/index.html" "$RUNNER_TEMP/workout-html-release/index.html"; then
+            echo "Versioned page is already archived."
+            exit 0
+          fi
+          cp "$RUNNER_TEMP/workout-html-release/index.html" "releases/$RELEASE_ID/index.html"
+          git add "releases/$RELEASE_ID/index.html"
+          if git diff --cached --quiet; then
+            echo "No release archive changes to commit."
+            exit 0
+          fi
+          git commit -m "Archive workout page from run $GITHUB_RUN_ID"
+          git push origin releases
