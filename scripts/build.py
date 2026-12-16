@@ -9,6 +9,7 @@ import html
 import io
 import json
 import os
+import re
 from datetime import date, datetime, time, timezone
 from html.parser import HTMLParser
 from io import BytesIO
@@ -261,12 +262,16 @@ def render_table(rows: list[list[object]], worksheet_name: str) -> str:
 def render_page(
     sheets: list[tuple[str, list[list[object]]]],
     refreshed_at: datetime | None = None,
+    data_version: str | None = None,
 ) -> str:
     validate_sheets(sheets)
     refreshed_at = refreshed_at or datetime.now(timezone.utc)
     if refreshed_at.tzinfo is None:
         refreshed_at = refreshed_at.replace(tzinfo=timezone.utc)
     refreshed_at = refreshed_at.astimezone(timezone.utc)
+    data_version = data_version or refreshed_at.strftime("%Y%m%dT%H%M%SZ")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", data_version):
+        raise ValueError("Data version must contain only letters, numbers, dots, underscores, or hyphens.")
     timestamp = refreshed_at.strftime("%Y-%m-%d %H:%M:%S UTC")
     machine_timestamp = refreshed_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -280,6 +285,8 @@ def render_page(
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         '<meta name="description" content="Read-only workout, paddling, body-weight, and training calendar">',
+        f'<link rel="alternate" type="application/json" href="workouts-{html.escape(data_version, quote=True)}.json">',
+        f'<link rel="alternate" type="text/csv" href="workouts-{html.escape(data_version, quote=True)}.csv">',
         "<title>Scott&#39;s Workout Tracker</title>",
         "<style>",
         ":root{color-scheme:light;--ink:#17202a;--muted:#52606d;--line:#cbd5df;--accent:#075985;--surface:#fff;--wash:#f2f6fa}",
@@ -394,12 +401,25 @@ def write_outputs(
     sheets: list[tuple[str, list[list[object]]]],
     index_path: Path,
     refreshed_at: datetime | None = None,
+    data_version: str | None = None,
 ) -> None:
     validate_sheets(sheets)
+    refreshed_at = refreshed_at or datetime.now(timezone.utc)
+    if refreshed_at.tzinfo is None:
+        refreshed_at = refreshed_at.replace(tzinfo=timezone.utc)
+    refreshed_at = refreshed_at.astimezone(timezone.utc)
+    data_version = data_version or refreshed_at.strftime("%Y%m%dT%H%M%SZ")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", data_version):
+        raise ValueError("Data version must contain only letters, numbers, dots, underscores, or hyphens.")
+
+    json_content = render_json(sheets)
+    csv_content = render_csv(sheets)
     content = {
-        index_path.name: render_page(sheets, refreshed_at),
-        "workouts.json": render_json(sheets),
-        "workouts.csv": render_csv(sheets),
+        index_path.name: render_page(sheets, refreshed_at, data_version),
+        "workouts.json": json_content,
+        "workouts.csv": csv_content,
+        f"workouts-{data_version}.json": json_content,
+        f"workouts-{data_version}.csv": csv_content,
     }
     output_directory = index_path.parent
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -411,7 +431,7 @@ def write_outputs(
             os.replace(staging_path / filename, output_directory / filename)
 
 
-def build(output_path: Path) -> None:
+def build(output_path: Path, data_version: str | None = None) -> None:
     try:
         workbook_data = fetch_url(WORKBOOK_XLSX_URL)
         sheets = sheets_from_xlsx(workbook_data)
@@ -426,7 +446,7 @@ def build(output_path: Path) -> None:
                 f"({xlsx_error}) or published HTML ({html_error})."
             ) from html_error
         print(f"Built from published HTML with {len(sheets)} visible worksheets.")
-    write_outputs(sheets, output_path)
+    write_outputs(sheets, output_path, data_version=data_version)
     print(f"Wrote {output_path}, {output_path.parent / 'workouts.json'}, and {output_path.parent / 'workouts.csv'}")
 
 
@@ -438,9 +458,13 @@ def main() -> int:
         default=Path(__file__).resolve().parents[1] / "site" / "workouts" / "index.html",
         help="HTML output path (defaults to site/workouts/index.html)",
     )
+    parser.add_argument(
+        "--version",
+        help="Version identifier for immutable JSON and CSV filenames",
+    )
     args = parser.parse_args()
     try:
-        build(args.output)
+        build(args.output, args.version)
     except Exception as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

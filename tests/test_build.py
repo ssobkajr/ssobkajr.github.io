@@ -65,17 +65,32 @@ class BuildPageTests(unittest.TestCase):
                 sheets,
                 output_path,
                 datetime(2025, 4, 14, 12, 0, tzinfo=timezone.utc),
+                "run-123-attempt-1-abc123",
             )
             self.assertTrue(output_path.is_file())
             json_path = output_directory / "workouts.json"
             csv_path = output_directory / "workouts.csv"
+            versioned_json_path = output_directory / "workouts-run-123-attempt-1-abc123.json"
+            versioned_csv_path = output_directory / "workouts-run-123-attempt-1-abc123.csv"
             self.assertTrue(json_path.is_file())
             self.assertTrue(csv_path.is_file())
+            self.assertTrue(versioned_json_path.is_file())
+            self.assertTrue(versioned_csv_path.is_file())
             page = output_path.read_text(encoding="utf-8")
-            json_data = json.loads(json_path.read_text(encoding="utf-8"))
+            json_content = json_path.read_text(encoding="utf-8")
+            csv_content = csv_path.read_text(encoding="utf-8")
+            self.assertEqual(versioned_json_path.read_text(encoding="utf-8"), json_content)
+            self.assertEqual(versioned_csv_path.read_text(encoding="utf-8"), csv_content)
+            json_data = json.loads(json_content)
             with csv_path.open(encoding="utf-8", newline="") as csv_file:
                 csv_records = list(csv.DictReader(csv_file))
 
+        self.assertIn(
+            'href="workouts-run-123-attempt-1-abc123.json"', page
+        )
+        self.assertIn(
+            'href="workouts-run-123-attempt-1-abc123.csv"', page
+        )
         self.assertEqual(page.count("<h2 id="), 3)
         self.assertIn("Strength &amp; &lt;Cardio&gt;", page)
         self.assertIn("<table", page)
