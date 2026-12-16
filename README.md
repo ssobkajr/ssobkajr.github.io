@@ -4,6 +4,14 @@ This repository builds a static, searchable HTML mirror of the publicly publishe
 
 The public page is [https://ssobkajr.github.io/workouts/](https://ssobkajr.github.io/workouts/). Every worksheet and all of its published data are public.
 
+The workflow also publishes the stable workout JSON and CSV plus `metadata.json` to the `data` branch after a successful Pages deployment. These files are available directly from GitHub's raw content service:
+
+- [workouts.json](https://raw.githubusercontent.com/ssobkajr/ssobkajr.github.io/data/workouts.json)
+- [workouts.csv](https://raw.githubusercontent.com/ssobkajr/ssobkajr.github.io/data/workouts.csv)
+- [metadata.json](https://raw.githubusercontent.com/ssobkajr/ssobkajr.github.io/data/metadata.json)
+
+The metadata describes the last dataset change. If a scheduled refresh produces identical JSON and CSV, the data branch is left unchanged rather than creating a commit with a newer timestamp.
+
 The scheduled GitHub Actions workflow refreshes the page every 15 minutes. Each run fetches the published workbook, regenerates the HTML and both data formats together, verifies matching stable and versioned files, and deploys that build artifact. The page displays the UTC time the data was generated. To run it immediately, open **Actions → Publish workouts → Run workflow** and select the `main` branch.
 
 GitHub Pages does not provide repository-controlled cache headers for these files, and external retrieval services may retain their own cached copies. Versioned data URLs avoid reusing the same URL on subsequent deployments, but cannot force a third-party service to refresh its copy.

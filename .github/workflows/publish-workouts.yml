@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: github-pages
@@ -24,6 +22,7 @@ jobs:
       WORKOUTS_VERSION: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
     permissions:
       contents: read
+      pages: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -100,6 +99,23 @@ jobs:
               if not next(csv.DictReader(source), None):
                   raise SystemExit("Generated CSV must contain workout records")
           PY
+      - name: Prepare raw data export
+        run: |
+          mkdir -p data-export
+          cp site/workouts/workouts.json site/workouts/workouts.csv site/workouts/index.html data-export/
+          python scripts/create_metadata.py \
+            --json data-export/workouts.json \
+            --html data-export/index.html \
+            --output data-export/metadata.json \
+            --source-commit "$GITHUB_SHA" \
+            --workflow-run-id "$GITHUB_RUN_ID"
+      - name: Upload raw data export
+        uses: actions/upload-artifact@v4
+        with:
+          name: workouts-data-${{ github.run_id }}-${{ github.run_attempt }}
+          path: data-export/
+          retention-days: 1
+          if-no-files-found: error
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
       - name: Upload Pages artifact
@@ -120,3 +136,47 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+  publish-data:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          token: ${{ github.token }}
+      - name: Download raw data export
+        uses: actions/download-artifact@v4
+        with:
+          name: workouts-data-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workouts-data
+      - name: Update data branch if records changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code origin refs/heads/data >/dev/null 2>&1; then
+            git fetch origin refs/heads/data
+            git checkout -B data FETCH_HEAD
+          else
+            git checkout --orphan data
+          fi
+
+          if [[ -f workouts.json && -f workouts.csv && -f metadata.json ]] \
+            && cmp -s workouts.json "$RUNNER_TEMP/workouts-data/workouts.json" \
+            && cmp -s workouts.csv "$RUNNER_TEMP/workouts-data/workouts.csv"; then
+            echo "Workout data is unchanged; leaving the data branch untouched."
+            exit 0
+          fi
+
+          git rm -rf --ignore-unmatch .
+          git clean -fdx
+          cp "$RUNNER_TEMP/workouts-data/workouts.json" .
+          cp "$RUNNER_TEMP/workouts-data/workouts.csv" .
+          cp "$RUNNER_TEMP/workouts-data/metadata.json" .
+          git add workouts.json workouts.csv metadata.json
+          git commit -m "Publish workout data from run $GITHUB_RUN_ID"
+          git push origin data
