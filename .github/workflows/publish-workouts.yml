@@ -128,7 +128,7 @@ jobs:
               raise SystemExit("Versioned JSON does not match the stable JSON endpoint")
           if versioned_csv.read_bytes() != csv_path.read_bytes():
               raise SystemExit("Versioned CSV does not match the stable CSV endpoint")
-          if f'href="{versioned_json.name}"' not in page_html or f'href="{versioned_csv.name}"' not in page_html:
+          if f'href="/workouts/{versioned_json.name}"' not in page_html or f'href="/workouts/{versioned_csv.name}"' not in page_html:
               raise SystemExit("Generated page must link to the current versioned data")
           worksheets = json.loads(json_path.read_text(encoding="utf-8"))
           if not worksheets or not any(sheet["rows"] for sheet in worksheets):
